@@ -2,6 +2,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -433,8 +435,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             TCITEM tie;
             memset(&tie, 0, sizeof(tie));
             tie.mask = TCIF_TEXT;
-            tie.pszText = "Network Discovery"; TabCtrl_InsertItem(g_hTab, 0, &tie);
-            tie.pszText = "Build License";     TabCtrl_InsertItem(g_hTab, 1, &tie);
+            tie.pszText = (LPSTR)"Network Discovery"; TabCtrl_InsertItem(g_hTab, 0, &tie);
+            tie.pszText = (LPSTR)"Build License";     TabCtrl_InsertItem(g_hTab, 1, &tie);
 
             int y = 34;
             HWND h;
