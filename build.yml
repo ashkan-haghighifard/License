@@ -1,0 +1,32 @@
+name: Build T2000.exe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc make
+          update: true
+
+      - name: Build T2000.exe (32-bit, XP-compatible, static)
+        shell: msys2 {0}
+        run: |
+          g++ -D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -O2 -mwindows \
+            -static -static-libgcc -static-libstdc++ \
+            src/main.cpp src/server_db.cpp src/discovery.cpp src/generate.cpp src/activate.cpp src/transfer.cpp \
+            -o T2000.exe \
+            -lcomctl32 -lcomdlg32 -liphlpapi -lws2_32 -ladvapi32 -lgdi32 -luser32 -lkernel32
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: T2000-exe
+          path: T2000.exe
