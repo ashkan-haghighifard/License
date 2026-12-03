@@ -14,6 +14,34 @@
 #define IDC_EDIT_STARTIP   1021
 #define IDC_EDIT_ENDIP     1022
 
+#define IDC_TAB_MAIN         1030
+#define IDC_BTN_PAUSE        1031
+#define IDC_BTN_STOP         1032
+#define IDC_BTN_RESUME       1033
+#define IDC_BTN_BUILDLICENSE 1034  /* قبلا Transfer */
+#define IDC_BTN_VERIFYHOSTS  1035  /* فقط host های import شده را ping کند */
+#define IDC_CHK_NET_PLANT    1036
+#define IDC_CHK_NET_TERMINAL 1037
+#define IDC_STATIC_LOGO      1038
+#define IDC_EDIT_PLANT_START 1040
+#define IDC_EDIT_PLANT_END   1041
+#define IDC_EDIT_TERM_START  1042
+#define IDC_EDIT_TERM_END    1043
+#define IDC_CHK_MANUAL_COUNT 1044
+#define IDC_EDIT_ES_COUNT    1045
+#define IDC_EDIT_S7_COUNT    1046
+#define IDC_EDIT_SU_COUNT    1047
+#define IDC_EDIT_PU_COUNT    1048
+
+#define IDM_FILE_SAVE   2001
+#define IDM_FILE_EXIT   2002
+#define IDM_HELP_TOPICS 2003
+#define IDM_HELP_ABOUT  2004
+
+/* شبکه‌های ثابت نیروگاه (طبق گفته‌ی کاربر) */
+#define NET_TERMINAL_BASE  "142.124.0.0"   /* /16 */
+#define NET_PLANT_BASE     "192.168.1.0"   /* /24 */
+
 /* ListView columns */
 #define COL_HOSTNAME   0
 #define COL_IP1        1

@@ -1,6 +1,10 @@
 #ifndef DISCOVERY_H
 #define DISCOVERY_H
 
+/* winsock2.h باید قبل از windows.h اضافه شود تا windows.h به‌جای آن
+   به‌اشتباه winsock.h (نسخه‌ی قدیمی) را include نکند */
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 
 /*
@@ -34,8 +38,32 @@ BOOL Discovery_PingHost(const char* ip, DWORD timeoutMs);
 */
 typedef void (*DiscoveryProgressCB)(const char* currentIp, int done, int total);
 
+/*
+  pauseFlag/stopFlag: اشاره‌گر به یک متغیر مشترک بین ترد UI و ترد اسکن.
+  هر دو اختیاری هستند (NULL یعنی پشتیبانی از Pause/Stop لازم نیست).
+  حلقه‌ی اسکن در هر قدم: اگر *stopFlag != 0 بلافاصله متوقف می‌شود؛
+  اگر *pauseFlag != 0 تا صفر شدنش می‌خوابد (Sleep) و بعد ادامه می‌دهد.
+*/
 int Discovery_PingSweep(const char* startIp, const char* endIp,
-                         DWORD timeoutMs, DiscoveryProgressCB pfnProgress);
+                         DWORD timeoutMs, DiscoveryProgressCB pfnProgress,
+                         volatile LONG* pauseFlag, volatile LONG* stopFlag);
+
+/*
+  فقط سرورهایی که Origin=Expected هستند (یعنی از فایل Host/Excel وارد شده‌اند)
+  را مستقیماً ping می‌کند، به‌جای اسکن کل رنج. برای هرکدام MAC را هم از ARP
+  می‌خواند. هر کدام که جواب ندهد Online=ONLINE_NO می‌ماند تا در UI با رنگ
+  قرمز مشخص شود (طبق درخواست: هاست‌هایی که در دسترس نیستند باید برجسته شوند).
+*/
+int Discovery_VerifyImportedHosts(DWORD timeoutMs, DiscoveryProgressCB pfnProgress,
+                                   volatile LONG* pauseFlag, volatile LONG* stopFlag);
+
+/*
+  Import از یک فایل CSV ساده با ستون‌های: ip,hostname[,alias]
+  (برای حالتی که کاربر داده‌ی اکسل را به CSV ذخیره کرده - پارس کردن باینری
+  واقعی .xlsx بدون کتابخانه‌ی خارجی و روی XP عملی نیست، پس این مسیر جایگزین
+  آن است).
+*/
+int Discovery_ImportCsvFile(const char* path);
 
 /* Hostname را برای یک IP مشخص resolve می‌کند (DNS/NetBIOS)، FALSE یعنی ناموفق */
 BOOL Discovery_ResolveHostname(const char* ip, char* bufOut, int bufLen);
