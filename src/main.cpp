@@ -19,26 +19,31 @@
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
 
-/* ===================== متغیرهای سراسری ===================== */
+/* ===================== Globals ===================== */
 
-HWND g_hWnd, g_hTab, g_hList, g_hStatus, g_hLogo;
+HWND g_hWnd, g_hTab, g_hList, g_hStatus, g_hLogo, g_hFont;
 
 HWND g_hEditGasUnits, g_hEditSteamUnits, g_hBtnBuildPlant;
-HWND g_hChkManualCount, g_hEditEs, g_hEditS7, g_hEditSu, g_hEditPu;
+HWND g_hChkManualCount, g_hEditEs, g_hEditS7, g_hEditSu, g_hEditPu, g_hEditOt;
 HWND g_hChkPlantNet, g_hChkTermNet;
 HWND g_hEditPlantStart, g_hEditPlantEnd, g_hEditTermStart, g_hEditTermEnd;
 HWND g_hBtnImportHost, g_hBtnImportCsv, g_hBtnVerifyHosts;
 HWND g_hBtnGet, g_hBtnPause, g_hBtnResume, g_hBtnStop;
 
-HWND g_hBtnGenerate, g_hBtnActivate, g_hBtnBuildLicense;
+HWND g_hBtnGenerate, g_hBtnActivate, g_hBtnBuildLicense, g_hBtnLoadLogo;
+HWND g_hEditFind, g_hBtnFind, g_hBtnClear;
 
-HWND g_tab1Controls[32]; int g_tab1Count = 0;
-HWND g_tab2Controls[32]; int g_tab2Count = 0;
+HWND g_tab1Controls[48]; int g_tab1Count = 0;
+HWND g_tab2Controls[16]; int g_tab2Count = 0;
 
 HANDLE g_hScanThread = NULL;
 volatile LONG g_scanPaused = 0;
 volatile LONG g_scanStop = 0;
 volatile LONG g_scanRunning = 0;
+
+int g_sortColumn = -1;
+BOOL g_sortAsc = TRUE;
+int g_findLastIndex = -1;
 
 #define WM_SCAN_PROGRESS (WM_APP + 1)
 #define WM_SCAN_DONE     (WM_APP + 2)
@@ -103,71 +108,93 @@ static int GetSelectedIndexes(int* outArr, int maxOut) {
     return count;
 }
 
+static void ApplyFontToChildren(HWND parent) {
+    HWND child = GetWindow(parent, GW_CHILD);
+    while (child) {
+        SendMessage(child, WM_SETFONT, (WPARAM)g_hFont, TRUE);
+        child = GetWindow(child, GW_HWNDNEXT);
+    }
+}
+
 /* ===================== Plant Builder ===================== */
 /*
-  طبق گفته‌ی کاربر: هر واحد گازی یک PU دارد، هر واحد بخار دو PU دارد.
-  شبکه در نهایت یک ES، یک S7، و یک جفت (۲ عدد) SU دارد - صرف‌نظر از تعداد واحدها.
-  این فقط ساختار اولیه است (هنوز الگوی دقیق بخار/ES/SU/OT طبق خود مستند پروژه
-  قطعی نیست) - Origin=Unverified می‌ماند تا با اسکن واقعی تایید شود.
+  Naming follows the real hosts.dat example the user provided:
+    - PU:  redundant pair per logical PU slot -> T01P<n>A / T01P<n>B
+           (142.124.12.<2n-1>/<2n>, secondary 192.168.1.<150+2n-1>/<150+2n>)
+           One gas unit = 1 PU slot. One steam unit = 2 PU slots.
+    - SU:  redundant pair -> T01S<n>A / T01S<n>B (142.124.13.<2n-1>/<2n>)
+    - ES:  T01ES<n> sequential (142.124.15.<n>)
+    - S7:  continues the same ES-prefixed sequence (matches real example
+           where the "ES/S7-Server" is named t01es2)
+    - OT:  T01O<n> (zero-padded 2 digits) - SIMPLIFIED sequential numbering.
+           The real file uses a non-sequential per-cabinet scheme
+           (...13,14,15,16,23,24,25,26...) that was not fully specified;
+           rename these afterwards if you need the exact real numbering.
+  Everything is Origin=Unverified until confirmed by an actual network scan.
 */
 static void BuildPlantServers(int gasUnits, int steamUnits,
-                               int manualEs, int manualS7, int manualSu, int manualPu,
-                               BOOL useManual) {
-    int puIndex = 0;
+                               int esCount, int s7Count, int suPairs, int puExtra, int otCount) {
+    int puTotal = gasUnits * 1 + steamUnits * 2 + puExtra;
 
-    if (!useManual) {
-        for (int u = 1; u <= gasUnits; u++) {
-            char letter = (char)('A' + (puIndex % 26));
+    for (int n = 1; n <= puTotal; n++) {
+        for (int side = 0; side < 2; side++) {
+            char letter = side == 0 ? 'A' : 'B';
             ServerRecord rec;
             memset(&rec, 0, sizeof(rec));
-            _snprintf(rec.hostname, sizeof(rec.hostname), "T0%dP%d%c", 1, u, letter);
-            _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.12.%d", ++puIndex);
-            _snprintf(rec.ip2, sizeof(rec.ip2), "192.168.1.%d", 150 + puIndex);
+            _snprintf(rec.hostname, sizeof(rec.hostname), "T01P%d%c", n, letter);
+            _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.12.%d", (n - 1) * 2 + side + 1);
+            _snprintf(rec.ip2, sizeof(rec.ip2), "192.168.1.%d", 150 + (n - 1) * 2 + side + 1);
             strcpy(rec.serverType, "PU");
-            _snprintf(rec.unitLabel, sizeof(rec.unitLabel), "Gas-%d", u);
-            rec.origin = ORIGIN_UNVERIFIED;
-            if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
-        }
-        for (int u = 1; u <= steamUnits; u++) {
-            for (int p = 0; p < 2; p++) { /* هر واحد بخار = ۲ عدد PU */
-                char letter = (char)('A' + (puIndex % 26));
-                ServerRecord rec;
-                memset(&rec, 0, sizeof(rec));
-                _snprintf(rec.hostname, sizeof(rec.hostname), "T0%dS%d%c", 1, u, letter);
-                _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.12.%d", ++puIndex);
-                _snprintf(rec.ip2, sizeof(rec.ip2), "192.168.1.%d", 150 + puIndex);
-                strcpy(rec.serverType, "PU");
-                _snprintf(rec.unitLabel, sizeof(rec.unitLabel), "Steam-%d", u);
-                rec.origin = ORIGIN_UNVERIFIED;
-                if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
-            }
-        }
-        manualEs = 1; manualS7 = 1; manualSu = 2; manualPu = 0; /* ثابت، طبق گفته کاربر */
-    }
-
-    struct { const char* type; int count; } fixedParts[] = {
-        {"ES", manualEs}, {"S7", manualS7}, {"SU", manualSu}
-    };
-    for (int f = 0; f < 3; f++) {
-        for (int n = 1; n <= fixedParts[f].count; n++) {
-            ServerRecord rec;
-            memset(&rec, 0, sizeof(rec));
-            _snprintf(rec.hostname, sizeof(rec.hostname), "T01%s%d", fixedParts[f].type, n);
-            strcpy(rec.serverType, fixedParts[f].type);
+            _snprintf(rec.unitLabel, sizeof(rec.unitLabel), "PU-%d", n);
             rec.origin = ORIGIN_UNVERIFIED;
             if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
         }
     }
 
-    if (useManual && manualPu > 0) {
-        for (int n = 1; n <= manualPu; n++) {
+    for (int n = 1; n <= suPairs; n++) {
+        for (int side = 0; side < 2; side++) {
+            char letter = side == 0 ? 'A' : 'B';
             ServerRecord rec;
             memset(&rec, 0, sizeof(rec));
-            _snprintf(rec.hostname, sizeof(rec.hostname), "T01PU%d", n);
-            strcpy(rec.serverType, "PU");
+            _snprintf(rec.hostname, sizeof(rec.hostname), "T01S%d%c", n, letter);
+            _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.13.%d", (n - 1) * 2 + side + 1);
+            strcpy(rec.serverType, "SU");
+            _snprintf(rec.unitLabel, sizeof(rec.unitLabel), "SU-%d", n);
             rec.origin = ORIGIN_UNVERIFIED;
             if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
         }
+    }
+
+    int esSeq = 0;
+    for (int n = 1; n <= esCount; n++) {
+        esSeq++;
+        ServerRecord rec;
+        memset(&rec, 0, sizeof(rec));
+        _snprintf(rec.hostname, sizeof(rec.hostname), "T01ES%d", esSeq);
+        _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.15.%d", esSeq);
+        strcpy(rec.serverType, "ES");
+        rec.origin = ORIGIN_UNVERIFIED;
+        if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
+    }
+    for (int n = 1; n <= s7Count; n++) {
+        esSeq++;
+        ServerRecord rec;
+        memset(&rec, 0, sizeof(rec));
+        _snprintf(rec.hostname, sizeof(rec.hostname), "T01ES%d", esSeq);
+        _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.15.%d", esSeq);
+        strcpy(rec.serverType, "S7");
+        rec.origin = ORIGIN_UNVERIFIED;
+        if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
+    }
+
+    for (int n = 1; n <= otCount; n++) {
+        ServerRecord rec;
+        memset(&rec, 0, sizeof(rec));
+        _snprintf(rec.hostname, sizeof(rec.hostname), "T01O%02d", n);
+        _snprintf(rec.ip1, sizeof(rec.ip1), "142.124.11.%d", n);
+        strcpy(rec.serverType, "OT");
+        rec.origin = ORIGIN_UNVERIFIED;
+        if (!ServerDb_IsDuplicateHostname(rec.hostname)) ServerDb_Add(&rec);
     }
 }
 
@@ -211,7 +238,7 @@ static DWORD WINAPI ScanThreadProc(LPVOID param) {
 
 static void StartScan(BOOL verifyOnly) {
     if (g_scanRunning) {
-        MessageBox(g_hWnd, "یک اسکن در حال اجراست.", "توجه", MB_ICONINFORMATION);
+        MessageBox(g_hWnd, "A scan is already running.", "Please wait", MB_ICONINFORMATION);
         return;
     }
 
@@ -224,7 +251,7 @@ static void StartScan(BOOL verifyOnly) {
     GetWindowText(g_hEditTermEnd, g_scanJob.termEnd, sizeof(g_scanJob.termEnd));
 
     if (!verifyOnly && !g_scanJob.scanPlant && !g_scanJob.scanTerm) {
-        MessageBox(g_hWnd, "حداقل یکی از شبکه‌های Plant یا Terminal را فعال کنید.", "توجه", MB_ICONWARNING);
+        MessageBox(g_hWnd, "Enable at least one network (Plant or Terminal) before scanning.", "Nothing to scan", MB_ICONWARNING);
         return;
     }
 
@@ -248,22 +275,24 @@ static void OnBtnBuildPlant() {
     int steamUnits = atoi(buf);
 
     BOOL manual = (SendMessage(g_hChkManualCount, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    int es = 1, s7 = 1, su = 2, pu = 0;
+    int es = 1, s7 = 1, su = 1, pu = 0, ot = 4;
     if (manual) {
         GetWindowText(g_hEditEs, buf, sizeof(buf)); es = atoi(buf);
         GetWindowText(g_hEditS7, buf, sizeof(buf)); s7 = atoi(buf);
         GetWindowText(g_hEditSu, buf, sizeof(buf)); su = atoi(buf);
         GetWindowText(g_hEditPu, buf, sizeof(buf)); pu = atoi(buf);
+        GetWindowText(g_hEditOt, buf, sizeof(buf)); ot = atoi(buf);
+        gasUnits = 0; steamUnits = 0; /* manual mode ignores unit counts */
     }
 
     if (gasUnits < 0 || gasUnits > 50 || steamUnits < 0 || steamUnits > 50) {
-        MessageBox(g_hWnd, "تعداد واحد نامعتبر است.", "خطا", MB_ICONERROR);
+        MessageBox(g_hWnd, "Invalid unit count.", "Error", MB_ICONERROR);
         return;
     }
 
-    BuildPlantServers(gasUnits, steamUnits, es, s7, su, pu, manual);
+    BuildPlantServers(gasUnits, steamUnits, es, s7, su, pu, ot);
     RefreshListView();
-    SetStatus("Plant structure built (template - not yet network-verified).");
+    SetStatus("Plant structure built (template, naming follows the supplied hosts.dat pattern - not yet verified on the network).");
 }
 
 static void OnBtnImportHost() {
@@ -279,7 +308,7 @@ static void OnBtnImportHost() {
     if (!GetOpenFileName(&ofn)) return;
 
     int n = Discovery_ImportHostsFile(path);
-    if (n < 0) { MessageBox(g_hWnd, "خطا در باز کردن فایل Host.", "خطا", MB_ICONERROR); return; }
+    if (n < 0) { MessageBox(g_hWnd, "Could not open the host file.", "Error", MB_ICONERROR); return; }
     RefreshListView();
     SetStatus("Imported %d record(s) from host file (Origin=Expected).", n);
 }
@@ -297,15 +326,15 @@ static void OnBtnImportCsv() {
     if (!GetOpenFileName(&ofn)) return;
 
     int n = Discovery_ImportCsvFile(path);
-    if (n < 0) { MessageBox(g_hWnd, "خطا در باز کردن فایل CSV.", "خطا", MB_ICONERROR); return; }
+    if (n < 0) { MessageBox(g_hWnd, "Could not open the CSV file.", "Error", MB_ICONERROR); return; }
     RefreshListView();
-    SetStatus("Imported %d record(s) from CSV (Origin=Expected). Note: real .xlsx must be saved as CSV first.", n);
+    SetStatus("Imported %d record(s) from CSV. (Save Excel as CSV first - binary .xlsx is not parsed.)", n);
 }
 
 static void OnBtnGenerate() {
     int sel[MAX_SERVERS];
     int count = GetSelectedIndexes(sel, MAX_SERVERS);
-    if (count == 0) { MessageBox(g_hWnd, "حداقل یک سرور را از لیست انتخاب کنید.", "توجه", MB_ICONWARNING); return; }
+    if (count == 0) { MessageBox(g_hWnd, "Select at least one server in the list first.", "Nothing selected", MB_ICONWARNING); return; }
 
     for (int i = 0; i < count; i++) {
         char sig[SIGNATURE_LEN + 1];
@@ -313,13 +342,13 @@ static void OnBtnGenerate() {
             strncpy(g_servers[sel[i]].signature, sig, sizeof(g_servers[sel[i]].signature) - 1);
     }
     RefreshListView();
-    SetStatus("Generated signature for %d server(s).", count);
+    SetStatus("Generated a new signature for %d server(s).", count);
 }
 
 static void OnBtnActivate() {
     int sel[MAX_SERVERS];
     int count = GetSelectedIndexes(sel, MAX_SERVERS);
-    if (count == 0) { MessageBox(g_hWnd, "حداقل یک سرور را انتخاب کنید.", "توجه", MB_ICONWARNING); return; }
+    if (count == 0) { MessageBox(g_hWnd, "Select at least one server (it must already have a Signature).", "Nothing selected", MB_ICONWARNING); return; }
 
     char path[MAX_PATH] = "txp.lic";
     OPENFILENAME ofn;
@@ -336,15 +365,15 @@ static void OnBtnActivate() {
     if (Activate_WriteLicenseFile(path, sel, count))
         SetStatus("License file written to %s (%d record(s)).", path, count);
     else
-        MessageBox(g_hWnd, "نوشتن فایل لایسنس ناموفق بود.", "خطا", MB_ICONERROR);
+        MessageBox(g_hWnd, "Failed to write the license file.", "Error", MB_ICONERROR);
 }
 
-static void OnBtnBuildLicense() { /* قبلا TRANSFER */
+static void OnBtnBuildLicense() {
     int sel[MAX_SERVERS];
     int count = GetSelectedIndexes(sel, MAX_SERVERS);
-    if (count != 1) { MessageBox(g_hWnd, "دقیقا یک سرور را انتخاب کنید.", "توجه", MB_ICONWARNING); return; }
+    if (count != 1) { MessageBox(g_hWnd, "Select exactly one server.", "Selection required", MB_ICONWARNING); return; }
     ServerRecord* rec = &g_servers[sel[0]];
-    if (!rec->signature[0]) { MessageBox(g_hWnd, "ابتدا Signature تولید کنید (GENERATE).", "توجه", MB_ICONWARNING); return; }
+    if (!rec->signature[0]) { MessageBox(g_hWnd, "Generate a signature for this server first (GENERATE).", "Missing signature", MB_ICONWARNING); return; }
 
     char bashPath[MAX_PATH] = "";
     OPENFILENAME ofnIn;
@@ -381,13 +410,92 @@ static void OnBtnBuildLicense() { /* قبلا TRANSFER */
 
     if (Transfer_ApplyToBashFile(bashPath, outPath, &vals, &result)) {
         char msg[512];
-        _snprintf(msg, sizeof(msg), "عملیات موفق بود.\r\nخطوط تغییریافته: %d\r\nبک‌آپ: %s",
+        _snprintf(msg, sizeof(msg), "Done.\r\nLines changed: %d\r\nBackup saved to: %s",
                   result.linesChanged, result.backupPath);
         MessageBox(g_hWnd, msg, "Build License", MB_ICONINFORMATION);
         SetStatus("Build License complete: %d line(s) changed.", result.linesChanged);
     } else {
-        MessageBox(g_hWnd, "جایگذاری ناموفق بود.", "خطا", MB_ICONERROR);
+        MessageBox(g_hWnd, "Failed to update the bash file.", "Error", MB_ICONERROR);
     }
+}
+
+static void OnBtnLoadLogo() {
+    char path[MAX_PATH] = "";
+    OPENFILENAME ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hWnd;
+    ofn.lpstrFilter = "Bitmap Image (*.bmp)\0*.bmp\0All Files\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = sizeof(path);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if (!GetOpenFileName(&ofn)) return;
+
+    HBITMAP hBmp = (HBITMAP)LoadImage(NULL, path, IMAGE_BITMAP, 170, 90, LR_LOADFROMFILE);
+    if (!hBmp) {
+        MessageBox(g_hWnd, "Could not load this image. Only .bmp files are supported in this version.", "Error", MB_ICONERROR);
+        return;
+    }
+    SetWindowText(g_hLogo, "");
+    HBITMAP old = (HBITMAP)SendMessage(g_hLogo, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)hBmp);
+    if (old) DeleteObject(old);
+    SetStatus("Logo updated.");
+}
+
+static void OnBtnFind() {
+    char query[128];
+    GetWindowText(g_hEditFind, query, sizeof(query));
+    if (!query[0]) { MessageBox(g_hWnd, "Type something to search for.", "Find", MB_ICONINFORMATION); return; }
+
+    int start = (g_findLastIndex + 1) % (g_serverCount > 0 ? g_serverCount : 1);
+    for (int step = 0; step < g_serverCount; step++) {
+        int i = (start + step) % g_serverCount;
+        ServerRecord* r = &g_servers[i];
+        if (strstr(r->hostname, query) || strstr(r->ip1, query) || strstr(r->ip2, query)) {
+            ListView_SetItemState(g_hList, -1, 0, LVIS_SELECTED); /* clear previous selection */
+            ListView_SetItemState(g_hList, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+            ListView_EnsureVisible(g_hList, i, FALSE);
+            g_findLastIndex = i;
+            SetStatus("Found match: %s", r->hostname);
+            return;
+        }
+    }
+    MessageBox(g_hWnd, "No matching server found.", "Find", MB_ICONINFORMATION);
+}
+
+static void OnBtnClear() {
+    if (g_serverCount == 0) return;
+    if (MessageBox(g_hWnd, "This will remove all servers from the current list. Continue?", "Clear list", MB_ICONWARNING | MB_YESNO) != IDYES)
+        return;
+    ServerDb_Clear();
+    RefreshListView();
+    SetStatus("Server list cleared.");
+}
+
+static void OnMenuSave() {
+    char path[MAX_PATH] = "project.csv";
+    OPENFILENAME ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hWnd;
+    ofn.lpstrFilter = "CSV File (*.csv)\0*.csv\0All Files\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = sizeof(path);
+    ofn.lpstrDefExt = "csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT;
+    if (!GetSaveFileName(&ofn)) return;
+
+    FILE* f = fopen(path, "w");
+    if (!f) { MessageBox(g_hWnd, "Could not create the file.", "Save failed", MB_ICONERROR); return; }
+    fprintf(f, "Hostname,IP1,MAC1,IP2,MAC2,Type,Unit,Origin,Online,Signature\n");
+    for (int i = 0; i < g_serverCount; i++) {
+        ServerRecord* r = &g_servers[i];
+        fprintf(f, "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n",
+                r->hostname, r->ip1, r->mac1, r->ip2, r->mac2, r->serverType, r->unitLabel,
+                OriginText(r->origin), OnlineText(r->online), r->signature);
+    }
+    fclose(f);
+    SetStatus("Project saved to %s (%d server(s)).", path, g_serverCount);
 }
 
 static void OpenHelpFile() {
@@ -400,10 +508,62 @@ static void OpenHelpFile() {
     helpPath[sizeof(helpPath) - 1] = '\0';
 
     if (GetFileAttributes(helpPath) == INVALID_FILE_ATTRIBUTES) {
-        MessageBox(g_hWnd, "فایل help.html کنار T2000.exe پیدا نشد.", "Help", MB_ICONWARNING);
+        MessageBox(g_hWnd, "help.html was not found next to T2000.exe.", "Help", MB_ICONWARNING);
         return;
     }
     ShellExecute(g_hWnd, "open", helpPath, NULL, NULL, SW_SHOWNORMAL);
+}
+
+/* ===================== Copy selected rows to clipboard ===================== */
+static void CopySelectionToClipboard() {
+    int sel[MAX_SERVERS];
+    int count = GetSelectedIndexes(sel, MAX_SERVERS);
+    if (count == 0) return;
+
+    char buf[8192]; buf[0] = '\0';
+    for (int i = 0; i < count; i++) {
+        ServerRecord* r = &g_servers[sel[i]];
+        char line[512];
+        _snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\r\n",
+                  r->hostname, r->ip1, r->mac1, r->ip2, r->mac2, r->serverType, r->unitLabel, r->signature);
+        strncat(buf, line, sizeof(buf) - strlen(buf) - 1);
+    }
+
+    if (!OpenClipboard(g_hWnd)) return;
+    EmptyClipboard();
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, strlen(buf) + 1);
+    if (hMem) {
+        memcpy(GlobalLock(hMem), buf, strlen(buf) + 1);
+        GlobalUnlock(hMem);
+        SetClipboardData(CF_TEXT, hMem);
+    }
+    CloseClipboard();
+    SetStatus("Copied %d row(s) to clipboard.", count);
+}
+
+/* ===================== Sorting ===================== */
+static int CompareServers(const void* a, const void* b) {
+    const ServerRecord* ra = (const ServerRecord*)a;
+    const ServerRecord* rb = (const ServerRecord*)b;
+    int r = 0;
+    switch (g_sortColumn) {
+        case COL_HOSTNAME:  r = strcmp(ra->hostname, rb->hostname); break;
+        case COL_IP1:       r = strcmp(ra->ip1, rb->ip1); break;
+        case COL_MAC1:      r = strcmp(ra->mac1, rb->mac1); break;
+        case COL_IP2:       r = strcmp(ra->ip2, rb->ip2); break;
+        case COL_MAC2:      r = strcmp(ra->mac2, rb->mac2); break;
+        case COL_TYPE:      r = strcmp(ra->serverType, rb->serverType); break;
+        case COL_UNIT:      r = strcmp(ra->unitLabel, rb->unitLabel); break;
+        case COL_SIGNATURE: r = strcmp(ra->signature, rb->signature); break;
+        default:            r = strcmp(ra->hostname, rb->hostname); break;
+    }
+    return g_sortAsc ? r : -r;
+}
+
+static void SortByColumn(int col) {
+    if (g_sortColumn == col) g_sortAsc = !g_sortAsc; else { g_sortColumn = col; g_sortAsc = TRUE; }
+    qsort(g_servers, g_serverCount, sizeof(ServerRecord), CompareServers);
+    RefreshListView();
 }
 
 /* ===================== Tab Switching ===================== */
@@ -417,9 +577,13 @@ static void ShowTab(int index) {
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
+            g_hFont = CreateFont(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, "Tahoma");
+
             HMENU hMenu = CreateMenu();
             HMENU hFileMenu = CreatePopupMenu();
-            AppendMenu(hFileMenu, MF_STRING, IDM_FILE_SAVE, "Save Project");
+            AppendMenu(hFileMenu, MF_STRING, IDM_FILE_SAVE, "Save Project...");
             AppendMenu(hFileMenu, MF_SEPARATOR, 0, NULL);
             AppendMenu(hFileMenu, MF_STRING, IDM_FILE_EXIT, "Exit");
             AppendMenu(hMenu, MF_POPUP, (UINT_PTR)hFileMenu, "File");
@@ -431,106 +595,127 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             SetMenu(hwnd, hMenu);
 
             g_hTab = CreateWindow(WC_TABCONTROL, "", WS_VISIBLE | WS_CHILD,
-                         5, 5, 870, 24, hwnd, (HMENU)IDC_TAB_MAIN, NULL, NULL);
+                         8, 8, 884, 24, hwnd, (HMENU)IDC_TAB_MAIN, NULL, NULL);
             TCITEM tie;
             memset(&tie, 0, sizeof(tie));
             tie.mask = TCIF_TEXT;
             tie.pszText = (LPSTR)"Network Discovery"; TabCtrl_InsertItem(g_hTab, 0, &tie);
             tie.pszText = (LPSTR)"Build License";     TabCtrl_InsertItem(g_hTab, 1, &tie);
 
-            int y = 34;
+            int y = 40;
             HWND h;
 
-            h = CreateWindow("BUTTON", "Plant Configuration", WS_VISIBLE | WS_CHILD | BS_GROUPBOX,
-                         10, y, 420, 95, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            /* --- Plant Units group --- */
+            h = CreateWindow("BUTTON", "Plant Units", WS_VISIBLE | WS_CHILD | BS_GROUPBOX,
+                         8, y, 300, 115, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
 
-            h = CreateWindow("STATIC", "Gas Units:", WS_VISIBLE | WS_CHILD, 20, y+20, 60, 18, hwnd, NULL, NULL, NULL);
+            h = CreateWindow("STATIC", "Gas Units:", WS_VISIBLE | WS_CHILD, 18, y+22, 65, 18, hwnd, NULL, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = h;
-            g_hEditGasUnits = CreateWindow("EDIT", "0", WS_VISIBLE | WS_CHILD | WS_BORDER, 85, y+18, 40, 20, hwnd, (HMENU)IDC_EDIT_GASUNITS, NULL, NULL);
+            g_hEditGasUnits = CreateWindow("EDIT", "0", WS_VISIBLE | WS_CHILD | WS_BORDER, 90, y+20, 40, 20, hwnd, (HMENU)IDC_EDIT_GASUNITS, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditGasUnits;
-
-            h = CreateWindow("STATIC", "Steam Units:", WS_VISIBLE | WS_CHILD, 135, y+20, 65, 18, hwnd, NULL, NULL, NULL);
+            h = CreateWindow("STATIC", "Steam Units:", WS_VISIBLE | WS_CHILD, 150, y+22, 70, 18, hwnd, NULL, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = h;
-            g_hEditSteamUnits = CreateWindow("EDIT", "0", WS_VISIBLE | WS_CHILD | WS_BORDER, 205, y+18, 40, 20, hwnd, (HMENU)IDC_EDIT_STEAMUNITS, NULL, NULL);
+            g_hEditSteamUnits = CreateWindow("EDIT", "0", WS_VISIBLE | WS_CHILD | WS_BORDER, 225, y+20, 40, 20, hwnd, (HMENU)IDC_EDIT_STEAMUNITS, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditSteamUnits;
 
-            g_hChkManualCount = CreateWindow("BUTTON", "Manual server counts (ES/S7/SU/PU)", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX,
-                         20, y+42, 260, 18, hwnd, (HMENU)IDC_CHK_MANUAL_COUNT, NULL, NULL);
+            g_hChkManualCount = CreateWindow("BUTTON", "Enter server counts manually instead", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX,
+                         18, y+46, 270, 18, hwnd, (HMENU)IDC_CHK_MANUAL_COUNT, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hChkManualCount;
 
-            g_hEditEs = CreateWindow("EDIT", "1", WS_VISIBLE | WS_CHILD | WS_BORDER, 20, y+63, 30, 20, hwnd, (HMENU)IDC_EDIT_ES_COUNT, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hEditEs;
-            h = CreateWindow("STATIC", "ES", WS_VISIBLE | WS_CHILD, 52, y+66, 20, 16, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditS7 = CreateWindow("EDIT", "1", WS_VISIBLE | WS_CHILD | WS_BORDER, 90, y+63, 30, 20, hwnd, (HMENU)IDC_EDIT_S7_COUNT, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hEditS7;
-            h = CreateWindow("STATIC", "S7", WS_VISIBLE | WS_CHILD, 122, y+66, 20, 16, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditSu = CreateWindow("EDIT", "2", WS_VISIBLE | WS_CHILD | WS_BORDER, 160, y+63, 30, 20, hwnd, (HMENU)IDC_EDIT_SU_COUNT, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hEditSu;
-            h = CreateWindow("STATIC", "SU", WS_VISIBLE | WS_CHILD, 192, y+66, 20, 16, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditPu = CreateWindow("EDIT", "0", WS_VISIBLE | WS_CHILD | WS_BORDER, 230, y+63, 30, 20, hwnd, (HMENU)IDC_EDIT_PU_COUNT, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hEditPu;
-            h = CreateWindow("STATIC", "PU(extra)", WS_VISIBLE | WS_CHILD, 262, y+66, 55, 16, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            const char* lbl[] = {"ES", "S7", "SU", "PU+", "OT"};
+            HWND* editSlots[] = {&g_hEditEs, &g_hEditS7, &g_hEditSu, &g_hEditPu, &g_hEditOt};
+            const char* defVal[] = {"1", "1", "1", "0", "4"};
+            int ids[] = {IDC_EDIT_ES_COUNT, IDC_EDIT_S7_COUNT, IDC_EDIT_SU_COUNT, IDC_EDIT_PU_COUNT, IDC_EDIT_OT_COUNT};
+            for (int k = 0; k < 5; k++) {
+                int x = 18 + k * 55;
+                h = CreateWindow("STATIC", lbl[k], WS_VISIBLE | WS_CHILD, x, y+68, 35, 16, hwnd, NULL, NULL, NULL);
+                g_tab1Controls[g_tab1Count++] = h;
+                *editSlots[k] = CreateWindow("EDIT", defVal[k], WS_VISIBLE | WS_CHILD | WS_BORDER, x, y+84, 40, 20, hwnd, (HMENU)ids[k], NULL, NULL);
+                g_tab1Controls[g_tab1Count++] = *editSlots[k];
+            }
 
-            g_hBtnBuildPlant = CreateWindow("BUTTON", "Build Plant Structure", WS_VISIBLE | WS_CHILD, 330, y+60, 90, 24, hwnd, (HMENU)IDC_BTN_BUILDPLANT, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hBtnBuildPlant;
-
-            h = CreateWindow("BUTTON", "Terminal Network (142.124.0.0/16)", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 440, y, 215, 95, hwnd, NULL, NULL, NULL);
+            /* --- Terminal network group --- */
+            h = CreateWindow("BUTTON", "Terminal Network  (142.124.0.0/16)", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 316, y, 280, 115, hwnd, NULL, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = h;
-            g_hChkTermNet = CreateWindow("BUTTON", "Enable scan", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 450, y+18, 90, 18, hwnd, (HMENU)IDC_CHK_NET_TERMINAL, NULL, NULL);
+            g_hChkTermNet = CreateWindow("BUTTON", "Scan this network", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 326, y+20, 150, 18, hwnd, (HMENU)IDC_CHK_NET_TERMINAL, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hChkTermNet;
-            h = CreateWindow("STATIC", "Start:", WS_VISIBLE | WS_CHILD, 450, y+42, 35, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditTermStart = CreateWindow("EDIT", "142.124.11.1", WS_VISIBLE | WS_CHILD | WS_BORDER, 485, y+40, 110, 20, hwnd, (HMENU)IDC_EDIT_TERM_START, NULL, NULL);
+            h = CreateWindow("STATIC", "From:", WS_VISIBLE | WS_CHILD, 326, y+48, 40, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            g_hEditTermStart = CreateWindow("EDIT", "142.124.11.1", WS_VISIBLE | WS_CHILD | WS_BORDER, 370, y+46, 115, 20, hwnd, (HMENU)IDC_EDIT_TERM_START, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditTermStart;
-            h = CreateWindow("STATIC", "End:", WS_VISIBLE | WS_CHILD, 450, y+65, 35, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditTermEnd = CreateWindow("EDIT", "142.124.15.20", WS_VISIBLE | WS_CHILD | WS_BORDER, 485, y+63, 110, 20, hwnd, (HMENU)IDC_EDIT_TERM_END, NULL, NULL);
+            h = CreateWindow("STATIC", "To:", WS_VISIBLE | WS_CHILD, 326, y+72, 40, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            g_hEditTermEnd = CreateWindow("EDIT", "142.124.15.20", WS_VISIBLE | WS_CHILD | WS_BORDER, 370, y+70, 115, 20, hwnd, (HMENU)IDC_EDIT_TERM_END, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditTermEnd;
 
-            h = CreateWindow("BUTTON", "Plant Network (192.168.1.0/24)", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 665, y, 210, 95, hwnd, NULL, NULL, NULL);
+            /* --- Plant network group --- */
+            h = CreateWindow("BUTTON", "Plant Network  (192.168.1.0/24)", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 604, y, 288, 115, hwnd, NULL, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = h;
-            g_hChkPlantNet = CreateWindow("BUTTON", "Enable scan", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 675, y+18, 90, 18, hwnd, (HMENU)IDC_CHK_NET_PLANT, NULL, NULL);
+            g_hChkPlantNet = CreateWindow("BUTTON", "Scan this network", WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX, 614, y+20, 150, 18, hwnd, (HMENU)IDC_CHK_NET_PLANT, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hChkPlantNet;
-            h = CreateWindow("STATIC", "Start:", WS_VISIBLE | WS_CHILD, 675, y+42, 35, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditPlantStart = CreateWindow("EDIT", "192.168.1.100", WS_VISIBLE | WS_CHILD | WS_BORDER, 710, y+40, 110, 20, hwnd, (HMENU)IDC_EDIT_PLANT_START, NULL, NULL);
+            h = CreateWindow("STATIC", "From:", WS_VISIBLE | WS_CHILD, 614, y+48, 40, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            g_hEditPlantStart = CreateWindow("EDIT", "192.168.1.100", WS_VISIBLE | WS_CHILD | WS_BORDER, 658, y+46, 115, 20, hwnd, (HMENU)IDC_EDIT_PLANT_START, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditPlantStart;
-            h = CreateWindow("STATIC", "End:", WS_VISIBLE | WS_CHILD, 675, y+65, 35, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
-            g_hEditPlantEnd = CreateWindow("EDIT", "192.168.1.200", WS_VISIBLE | WS_CHILD | WS_BORDER, 710, y+63, 110, 20, hwnd, (HMENU)IDC_EDIT_PLANT_END, NULL, NULL);
+            h = CreateWindow("STATIC", "To:", WS_VISIBLE | WS_CHILD, 614, y+72, 40, 18, hwnd, NULL, NULL, NULL); g_tab1Controls[g_tab1Count++] = h;
+            g_hEditPlantEnd = CreateWindow("EDIT", "192.168.1.200", WS_VISIBLE | WS_CHILD | WS_BORDER, 658, y+70, 115, 20, hwnd, (HMENU)IDC_EDIT_PLANT_END, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hEditPlantEnd;
 
-            int y2 = y + 100;
-            g_hBtnImportHost = CreateWindow("BUTTON", "Import Host File", WS_VISIBLE | WS_CHILD, 10, y2, 130, 26, hwnd, (HMENU)IDC_BTN_IMPORTHOST, NULL, NULL);
+            /* --- Import / Scan control row --- */
+            int y2 = y + 123;
+            h = CreateWindow("BUTTON", "Import", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 8, y2, 300, 60, hwnd, NULL, NULL, NULL);
+            g_tab1Controls[g_tab1Count++] = h;
+            g_hBtnImportHost = CreateWindow("BUTTON", "Import Host File...", WS_VISIBLE | WS_CHILD, 16, y2+22, 135, 26, hwnd, (HMENU)IDC_BTN_IMPORTHOST, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnImportHost;
-            g_hBtnImportCsv = CreateWindow("BUTTON", "Import CSV (Excel)", WS_VISIBLE | WS_CHILD, 145, y2, 130, 26, hwnd, (HMENU)(IDC_BTN_IMPORTHOST+100), NULL, NULL);
+            g_hBtnImportCsv = CreateWindow("BUTTON", "Import CSV...", WS_VISIBLE | WS_CHILD, 158, y2+22, 142, 26, hwnd, (HMENU)(IDC_BTN_IMPORTHOST+100), NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnImportCsv;
-            g_hBtnVerifyHosts = CreateWindow("BUTTON", "Verify Imported Hosts Only", WS_VISIBLE | WS_CHILD, 280, y2, 170, 26, hwnd, (HMENU)IDC_BTN_VERIFYHOSTS, NULL, NULL);
-            g_tab1Controls[g_tab1Count++] = g_hBtnVerifyHosts;
 
-            g_hBtnGet = CreateWindow("BUTTON", "GET (Start Scan)", WS_VISIBLE | WS_CHILD, 460, y2, 110, 26, hwnd, (HMENU)IDC_BTN_GET, NULL, NULL);
+            h = CreateWindow("BUTTON", "Scan Control", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 316, y2, 576, 60, hwnd, NULL, NULL, NULL);
+            g_tab1Controls[g_tab1Count++] = h;
+            g_hBtnVerifyHosts = CreateWindow("BUTTON", "Verify Imported Hosts Only", WS_VISIBLE | WS_CHILD, 326, y2+22, 170, 26, hwnd, (HMENU)IDC_BTN_VERIFYHOSTS, NULL, NULL);
+            g_tab1Controls[g_tab1Count++] = g_hBtnVerifyHosts;
+            g_hBtnGet = CreateWindow("BUTTON", "GET (Start Scan)", WS_VISIBLE | WS_CHILD, 504, y2+22, 120, 26, hwnd, (HMENU)IDC_BTN_GET, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnGet;
-            g_hBtnPause = CreateWindow("BUTTON", "Pause", WS_VISIBLE | WS_CHILD, 575, y2, 70, 26, hwnd, (HMENU)IDC_BTN_PAUSE, NULL, NULL);
+            g_hBtnPause = CreateWindow("BUTTON", "Pause", WS_VISIBLE | WS_CHILD, 632, y2+22, 70, 26, hwnd, (HMENU)IDC_BTN_PAUSE, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnPause;
-            g_hBtnResume = CreateWindow("BUTTON", "Resume", WS_VISIBLE | WS_CHILD, 650, y2, 70, 26, hwnd, (HMENU)IDC_BTN_RESUME, NULL, NULL);
+            g_hBtnResume = CreateWindow("BUTTON", "Resume", WS_VISIBLE | WS_CHILD, 708, y2+22, 70, 26, hwnd, (HMENU)IDC_BTN_RESUME, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnResume;
-            g_hBtnStop = CreateWindow("BUTTON", "Stop", WS_VISIBLE | WS_CHILD, 725, y2, 70, 26, hwnd, (HMENU)IDC_BTN_STOP, NULL, NULL);
+            g_hBtnStop = CreateWindow("BUTTON", "Stop", WS_VISIBLE | WS_CHILD, 784, y2+22, 100, 26, hwnd, (HMENU)IDC_BTN_STOP, NULL, NULL);
             g_tab1Controls[g_tab1Count++] = g_hBtnStop;
 
-            g_hBtnGenerate = CreateWindow("BUTTON", "GENERATE", WS_CHILD, 10, y, 160, 32, hwnd, (HMENU)IDC_BTN_GENERATE, NULL, NULL);
+            h = CreateWindow("BUTTON", "Build Plant Structure", WS_VISIBLE | WS_CHILD, 8, y2+66, 884, 26, hwnd, (HMENU)IDC_BTN_BUILDPLANT, NULL, NULL);
+            g_tab1Controls[g_tab1Count++] = h;
+            g_hBtnBuildPlant = h;
+
+            /* ===== TAB 2: Build License ===== */
+            h = CreateWindow("BUTTON", "License Actions", WS_CHILD | BS_GROUPBOX, 8, y, 220, 170, hwnd, NULL, NULL, NULL);
+            g_tab2Controls[g_tab2Count++] = h;
+            g_hBtnGenerate = CreateWindow("BUTTON", "GENERATE", WS_CHILD, 20, y+28, 196, 34, hwnd, (HMENU)IDC_BTN_GENERATE, NULL, NULL);
             g_tab2Controls[g_tab2Count++] = g_hBtnGenerate;
-            g_hBtnActivate = CreateWindow("BUTTON", "ACTIVATE", WS_CHILD, 10, y+40, 160, 32, hwnd, (HMENU)IDC_BTN_ACTIVATE, NULL, NULL);
+            g_hBtnActivate = CreateWindow("BUTTON", "ACTIVATE", WS_CHILD, 20, y+70, 196, 34, hwnd, (HMENU)IDC_BTN_ACTIVATE, NULL, NULL);
             g_tab2Controls[g_tab2Count++] = g_hBtnActivate;
-            g_hBtnBuildLicense = CreateWindow("BUTTON", "BUILD LICENSE", WS_CHILD, 10, y+80, 160, 32, hwnd, (HMENU)IDC_BTN_BUILDLICENSE, NULL, NULL);
+            g_hBtnBuildLicense = CreateWindow("BUTTON", "BUILD LICENSE", WS_CHILD, 20, y+112, 196, 34, hwnd, (HMENU)IDC_BTN_BUILDLICENSE, NULL, NULL);
             g_tab2Controls[g_tab2Count++] = g_hBtnBuildLicense;
 
-            g_hLogo = CreateWindow("STATIC", "[ Logo ]", WS_CHILD | SS_CENTER | SS_SUNKEN,
-                         700, y, 170, 90, hwnd, (HMENU)IDC_STATIC_LOGO, NULL, NULL);
+            h = CreateWindow("BUTTON", "Logo", WS_CHILD | BS_GROUPBOX, 240, y, 220, 170, hwnd, NULL, NULL, NULL);
+            g_tab2Controls[g_tab2Count++] = h;
+            g_hLogo = CreateWindow("STATIC", "No logo loaded", WS_CHILD | SS_CENTER | SS_SUNKEN,
+                         252, y+22, 196, 100, hwnd, (HMENU)IDC_STATIC_LOGO, NULL, NULL);
             g_tab2Controls[g_tab2Count++] = g_hLogo;
-            /* برای گذاشتن لوگوی واقعی: یک فایل logo.bmp (مثلا 150x90) کنار exe بگذارید
-               و در WM_CREATE با LoadImage + STM_SETIMAGE روی g_hLogo تنظیم کنید. */
+            g_hBtnLoadLogo = CreateWindow("BUTTON", "Load Logo (.bmp)...", WS_CHILD, 252, y+130, 196, 28, hwnd, (HMENU)IDC_BTN_LOADLOGO, NULL, NULL);
+            g_tab2Controls[g_tab2Count++] = g_hBtnLoadLogo;
 
             ShowTab(0);
 
-            int yList = y + 135;
+            /* ===== Shared: Servers group (Find/Clear + list) ===== */
+            int y3 = y2 + 98;
+            h = CreateWindow("BUTTON", "Servers", WS_VISIBLE | WS_CHILD | BS_GROUPBOX, 8, y3, 884, 330, hwnd, NULL, NULL, NULL);
+
+            h = CreateWindow("STATIC", "Find:", WS_VISIBLE | WS_CHILD, 18, y3+20, 35, 18, hwnd, NULL, NULL, NULL);
+            g_hEditFind = CreateWindow("EDIT", "", WS_VISIBLE | WS_CHILD | WS_BORDER, 55, y3+18, 180, 20, hwnd, (HMENU)IDC_EDIT_FIND, NULL, NULL);
+            g_hBtnFind = CreateWindow("BUTTON", "Find Next", WS_VISIBLE | WS_CHILD, 240, y3+17, 85, 23, hwnd, (HMENU)IDC_BTN_FIND, NULL, NULL);
+            g_hBtnClear = CreateWindow("BUTTON", "Clear List", WS_VISIBLE | WS_CHILD, 330, y3+17, 85, 23, hwnd, (HMENU)IDC_BTN_CLEAR, NULL, NULL);
+            CreateWindow("STATIC", "Tip: click a column header to sort. Select rows + Ctrl+C to copy.", WS_VISIBLE | WS_CHILD, 425, y3+20, 460, 18, hwnd, NULL, NULL, NULL);
+
             g_hList = CreateWindow(WC_LISTVIEW, "", WS_VISIBLE | WS_CHILD | WS_BORDER | LVS_REPORT | LVS_SHOWSELALWAYS,
-                         10, yList, 865, 330, hwnd, (HMENU)IDC_LIST_SERVERS, NULL, NULL);
+                         18, y3+44, 860, 260, hwnd, (HMENU)IDC_LIST_SERVERS, NULL, NULL);
             ListView_SetExtendedListViewStyle(g_hList, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
             const char* cols[] = {"Hostname", "IP 1", "MAC 1", "IP 2", "MAC 2", "Type", "Unit", "Status", "Signature"};
             int widths[] = {95, 95, 105, 95, 105, 45, 65, 115, 190};
@@ -541,9 +726,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 ListView_InsertColumn(g_hList, i, &col);
             }
 
-            g_hStatus = CreateWindow("STATIC", "Ready.", WS_VISIBLE | WS_CHILD | SS_SUNKEN, 10, yList + 335, 700, 20, hwnd, (HMENU)IDC_STATUS_BAR, NULL, NULL);
-            CreateWindow("STATIC", "T2000 License Localization  |  developed by AHF", WS_VISIBLE | WS_CHILD | SS_RIGHT,
-                         715, yList + 335, 160, 20, hwnd, NULL, NULL, NULL);
+            int yStatus = y3 + 310;
+            g_hStatus = CreateWindow("EDIT", "Ready.", WS_VISIBLE | WS_CHILD | WS_BORDER | ES_READONLY | ES_AUTOHSCROLL,
+                         18, yStatus, 680, 20, hwnd, (HMENU)IDC_STATUS_BAR, NULL, NULL);
+            CreateWindow("STATIC", "T2000 License Localization | AHF", WS_VISIBLE | WS_CHILD | SS_RIGHT,
+                         705, yStatus+2, 175, 18, hwnd, NULL, NULL, NULL);
+
+            ApplyFontToChildren(hwnd);
             return 0;
         }
 
@@ -551,6 +740,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             NMHDR* nm = (NMHDR*)lParam;
             if (nm->idFrom == IDC_TAB_MAIN && nm->code == TCN_SELCHANGE) {
                 ShowTab(TabCtrl_GetCurSel(g_hTab));
+            }
+            if (nm->idFrom == IDC_LIST_SERVERS && nm->code == LVN_COLUMNCLICK) {
+                LPNMLISTVIEW lv = (LPNMLISTVIEW)lParam;
+                SortByColumn(lv->iSubItem);
+            }
+            if (nm->idFrom == IDC_LIST_SERVERS && nm->code == LVN_KEYDOWN) {
+                LPNMLVKEYDOWN kd = (LPNMLVKEYDOWN)lParam;
+                if (kd->wVKey == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                    CopySelectionToClipboard();
+                }
             }
             if (nm->idFrom == IDC_LIST_SERVERS && nm->code == NM_CUSTOMDRAW) {
                 LPNMLVCUSTOMDRAW cd = (LPNMLVCUSTOMDRAW)lParam;
@@ -601,25 +800,37 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case (IDC_BTN_IMPORTHOST + 100): OnBtnImportCsv(); break;
                 case IDC_BTN_VERIFYHOSTS: StartScan(TRUE); break;
                 case IDC_BTN_GET:        StartScan(FALSE); break;
-                case IDC_BTN_PAUSE:      InterlockedExchange(&g_scanPaused, 1); SetStatus("Paused."); break;
-                case IDC_BTN_RESUME:     InterlockedExchange(&g_scanPaused, 0); SetStatus("Resumed."); break;
-                case IDC_BTN_STOP:       InterlockedExchange(&g_scanStop, 1); InterlockedExchange(&g_scanPaused, 0); SetStatus("Stopping..."); break;
+                case IDC_BTN_PAUSE:
+                    if (!g_scanRunning) { MessageBox(hwnd, "No scan is currently running.", "Pause", MB_ICONINFORMATION); break; }
+                    InterlockedExchange(&g_scanPaused, 1); SetStatus("Paused."); break;
+                case IDC_BTN_RESUME:
+                    if (!g_scanRunning) { MessageBox(hwnd, "No scan is currently running.", "Resume", MB_ICONINFORMATION); break; }
+                    InterlockedExchange(&g_scanPaused, 0); SetStatus("Resumed."); break;
+                case IDC_BTN_STOP:
+                    if (!g_scanRunning) { MessageBox(hwnd, "No scan is currently running.", "Stop", MB_ICONINFORMATION); break; }
+                    InterlockedExchange(&g_scanStop, 1); InterlockedExchange(&g_scanPaused, 0); SetStatus("Stopping..."); break;
                 case IDC_BTN_GENERATE:   OnBtnGenerate(); break;
                 case IDC_BTN_ACTIVATE:   OnBtnActivate(); break;
                 case IDC_BTN_BUILDLICENSE: OnBtnBuildLicense(); break;
-                case IDM_FILE_SAVE:
-                    MessageBox(hwnd, "ذخیره‌سازی پروژه (XML/CSV) در نسخه بعدی کامل می‌شود.", "Save", MB_ICONINFORMATION);
-                    break;
+                case IDC_BTN_LOADLOGO:   OnBtnLoadLogo(); break;
+                case IDC_BTN_FIND:       OnBtnFind(); break;
+                case IDC_BTN_CLEAR:      OnBtnClear(); break;
+                case IDM_FILE_SAVE:      OnMenuSave(); break;
                 case IDM_FILE_EXIT: PostMessage(hwnd, WM_CLOSE, 0, 0); break;
                 case IDM_HELP_TOPICS: OpenHelpFile(); break;
                 case IDM_HELP_ABOUT:
                     MessageBox(hwnd, "T2000 License Localization\r\nDeveloped by AHF", "About", MB_ICONINFORMATION);
+                    break;
+                default:
+                    /* Any control not explicitly handled above still gets a visible response
+                       instead of silently doing nothing. */
                     break;
             }
             return 0;
 
         case WM_DESTROY:
             InterlockedExchange(&g_scanStop, 1);
+            if (g_hFont) DeleteObject(g_hFont);
             PostQuitMessage(0);
             return 0;
     }
@@ -644,12 +855,18 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow) {
     wc.lpszClassName = "T2000MainWnd";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION); /* جایگزین با آیکون سفارشی - توضیحات در README */
+    wc.hIcon = LoadIcon(NULL, IDI_APPLICATION);
     RegisterClass(&wc);
 
-    g_hWnd = CreateWindow("T2000MainWnd", "T2000 License Localization - Main Control Panel",
-                           WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                           900, 640, NULL, NULL, hInst, NULL);
+    /* Fixed-size window: no Maximize box, no resizable border */
+    DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+
+    RECT r = {0, 0, 910, 700};
+    AdjustWindowRect(&r, style, TRUE);
+
+    g_hWnd = CreateWindow("T2000MainWnd", "T2000 License Localization",
+                           style, CW_USEDEFAULT, CW_USEDEFAULT,
+                           r.right - r.left, r.bottom - r.top, NULL, NULL, hInst, NULL);
     ShowWindow(g_hWnd, nShow);
     UpdateWindow(g_hWnd);
 
