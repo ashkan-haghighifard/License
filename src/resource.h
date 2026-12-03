@@ -32,6 +32,11 @@
 #define IDC_EDIT_S7_COUNT    1046
 #define IDC_EDIT_SU_COUNT    1047
 #define IDC_EDIT_PU_COUNT    1048
+#define IDC_EDIT_OT_COUNT    1049
+#define IDC_BTN_LOADLOGO     1050
+#define IDC_EDIT_FIND        1051
+#define IDC_BTN_FIND         1052
+#define IDC_BTN_CLEAR        1053
 
 #define IDM_FILE_SAVE   2001
 #define IDM_FILE_EXIT   2002
