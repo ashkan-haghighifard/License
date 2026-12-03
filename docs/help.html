@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="fa" dir="rtl">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>راهنمای T2000 License Localization</title>
+<title>T2000 License Localization - Help</title>
 <style>
   body { font-family: Tahoma, Arial, sans-serif; background:#0f1b24; color:#e6edf3; margin:0; padding:20px; }
   h1 { color:#4fc3f7; }
@@ -13,46 +13,85 @@
 </style>
 </head>
 <body>
-  <h1>T2000 License Localization — راهنما</h1>
+  <h1>T2000 License Localization - Help</h1>
 
   <div class="box">
-    این برنامه برای مدیریت اطلاعات سرورهای نیروگاهی، کشف تجهیزات شبکه، و آماده‌سازی
-    فایل‌های مرتبط با لایسنس‌گذاری داخلی سرورها طراحی شده است.
+    This tool manages power-plant server inventory, discovers hosts on the plant
+    network, generates per-server identifiers, and prepares related output files.
   </div>
 
-  <h2>تب Network Discovery</h2>
+  <h2>Tab: Network Discovery</h2>
   <div class="box">
     <ul>
-      <li><b>Plant Configuration:</b> تعداد واحدهای گازی و بخاری را وارد کنید و روی
-          <code>Build Plant Structure</code> بزنید تا فهرست اولیه‌ی سرورها (الگو) ساخته شود.
-          برای تعیین دستی تعداد ES/S7/SU/PU، گزینه‌ی <code>Manual server counts</code> را تیک بزنید.</li>
-      <li><b>Terminal Network (142.124.0.0/16):</b> شبکه‌ی اصلی ترمینال‌باس نیروگاه.</li>
-      <li><b>Plant Network (192.168.1.0/24):</b> شبکه‌ی داخلی PUها و ایستگاه‌های عملیاتی.</li>
-      <li><b>Import Host File:</b> یک فایل hosts استاندارد (مثل /etc/hosts) را وارد می‌کند.</li>
-      <li><b>Import CSV (Excel):</b> یک فایل CSV با ستون‌های <code>ip,hostname</code> را وارد
-          می‌کند (فایل اکسل را ابتدا با «Save As → CSV» ذخیره کنید).</li>
-      <li><b>Verify Imported Hosts Only:</b> فقط هاست‌هایی که از فایل Import شده‌اند را پینگ
-          می‌کند (به‌جای اسکن کل رنج). هاست‌هایی که جواب ندهند با رنگ قرمز در جدول مشخص می‌شوند.</li>
-      <li><b>GET / Pause / Resume / Stop:</b> شروع، توقف موقت، ادامه و توقف کامل اسکن شبکه.</li>
+      <li><b>Plant Units:</b> enter the number of Gas and Steam units and click
+          <code>Build Plant Structure</code> to generate a template server list
+          (naming follows the hostname pattern you supplied: PU pairs "A/B" per
+          slot, an SU pair, ES/S7 servers, and OT terminals). Check
+          <b>"Enter server counts manually instead"</b> to type the exact ES /
+          S7 / SU / PU+ / OT counts yourself.</li>
+      <li><b>Terminal Network (142.124.0.0/16):</b> the plant's terminal bus
+          network. Tick <i>"Scan this network"</i> and set a From/To range
+          before starting a scan.</li>
+      <li><b>Plant Network (192.168.1.0/24):</b> the internal PU / operator
+          station network. Same idea: tick to enable, set the range.</li>
+      <li><b>Import Host File:</b> imports a standard hosts file
+          (such as <code>/etc/hosts</code>).</li>
+      <li><b>Import CSV:</b> imports a CSV file with <code>ip,hostname</code>
+          columns. If your data is in Excel, use "Save As -> CSV" first; this
+          version does not parse binary .xlsx directly.</li>
+      <li><b>Verify Imported Hosts Only:</b> pings only the hosts that came
+          from an imported file, instead of scanning a full range. Hosts that
+          do not respond are shown in red in the list.</li>
+      <li><b>GET / Pause / Resume / Stop:</b> start, pause, resume or cancel a
+          running scan. The scan runs on a background thread so the window
+          stays responsive.</li>
     </ul>
   </div>
 
-  <h2>تب Build License</h2>
+  <h2>Tab: Build License</h2>
   <div class="box">
     <ul>
-      <li><b>GENERATE:</b> برای سرور(های) انتخاب‌شده یک شناسه‌ی تصادفی ۶۰ کاراکتری Hex می‌سازد.</li>
-      <li><b>ACTIVATE:</b> اطلاعات سرور(های) انتخاب‌شده را در یک فایل خروجی ذخیره می‌کند.</li>
-      <li><b>BUILD LICENSE:</b> مقادیر Hostname/MAC/Signature سرور انتخاب‌شده را داخل یک فایل
-          Bash مشخص‌شده جایگذاری می‌کند (با ساخت بک‌آپ خودکار قبل از هر تغییر).</li>
+      <li><b>GENERATE:</b> creates a random 60-character hexadecimal
+          identifier for the selected server(s).</li>
+      <li><b>ACTIVATE:</b> writes the selected server(s) to a license file
+          (default name <code>txp.lic</code>).</li>
+      <li><b>BUILD LICENSE:</b> inserts the selected server's Hostname / MAC /
+          Signature values into a chosen Bash script, at the matching
+          placeholders. A timestamped backup of the original file is created
+          automatically before anything is changed.</li>
+      <li><b>Logo:</b> click "Load Logo (.bmp)..." to place your own logo
+          image in this panel.</li>
     </ul>
   </div>
 
-  <h2>رنگ‌ها در جدول</h2>
+  <h2>Servers list</h2>
   <div class="box">
-    <span style="color:#c80000">قرمز</span>: هاستی که از فایل Import شده ولی روی شبکه پیدا نشده (Offline).<br>
-    <span style="color:#008000">سبز</span>: هاستی که در شبکه آنلاین پیدا شده است.
+    <ul>
+      <li>Click a column header to sort by that column (click again to
+          reverse the order).</li>
+      <li>Select one or more rows and press <code>Ctrl+C</code> to copy them
+          (tab-separated) to the clipboard.</li>
+      <li>Use the <b>Find</b> box + <b>Find Next</b> to jump to a server by
+          hostname or IP address.</li>
+      <li><b>Clear List</b> removes every server from the current session
+          (after a confirmation prompt).</li>
+    </ul>
   </div>
 
-  <footer>T2000 License Localization — developed by AHF</footer>
+  <h2>Row colors</h2>
+  <div class="box">
+    <span style="color:#c80000">Red</span>: host came from an imported file
+    but was not found on the network (offline).<br>
+    <span style="color:#008000">Green</span>: host was found online on the
+    network.
+  </div>
+
+  <h2>File menu</h2>
+  <div class="box">
+    <b>Save Project...</b> exports the current server list to a CSV file.
+    <b>Exit</b> closes the application.
+  </div>
+
+  <footer>T2000 License Localization &mdash; developed by AHF</footer>
 </body>
 </html>
