@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<title>راهنمای T2000 License Localization</title>
+<style>
+  body { font-family: Tahoma, Arial, sans-serif; background:#0f1b24; color:#e6edf3; margin:0; padding:20px; }
+  h1 { color:#4fc3f7; }
+  h2 { color:#81d4fa; border-bottom:1px solid #2c3e50; padding-bottom:4px; margin-top:28px; }
+  .box { background:#16232c; border:1px solid #2c3e50; border-radius:6px; padding:14px 18px; margin-bottom:14px; }
+  code { background:#0a141b; padding:2px 6px; border-radius:4px; color:#ffd54f; }
+  footer { margin-top:40px; font-size:11px; color:#5a6b78; text-align:center; }
+</style>
+</head>
+<body>
+  <h1>T2000 License Localization — راهنما</h1>
+
+  <div class="box">
+    این برنامه برای مدیریت اطلاعات سرورهای نیروگاهی، کشف تجهیزات شبکه، و آماده‌سازی
+    فایل‌های مرتبط با لایسنس‌گذاری داخلی سرورها طراحی شده است.
+  </div>
+
+  <h2>تب Network Discovery</h2>
+  <div class="box">
+    <ul>
+      <li><b>Plant Configuration:</b> تعداد واحدهای گازی و بخاری را وارد کنید و روی
+          <code>Build Plant Structure</code> بزنید تا فهرست اولیه‌ی سرورها (الگو) ساخته شود.
+          برای تعیین دستی تعداد ES/S7/SU/PU، گزینه‌ی <code>Manual server counts</code> را تیک بزنید.</li>
+      <li><b>Terminal Network (142.124.0.0/16):</b> شبکه‌ی اصلی ترمینال‌باس نیروگاه.</li>
+      <li><b>Plant Network (192.168.1.0/24):</b> شبکه‌ی داخلی PUها و ایستگاه‌های عملیاتی.</li>
+      <li><b>Import Host File:</b> یک فایل hosts استاندارد (مثل /etc/hosts) را وارد می‌کند.</li>
+      <li><b>Import CSV (Excel):</b> یک فایل CSV با ستون‌های <code>ip,hostname</code> را وارد
+          می‌کند (فایل اکسل را ابتدا با «Save As → CSV» ذخیره کنید).</li>
+      <li><b>Verify Imported Hosts Only:</b> فقط هاست‌هایی که از فایل Import شده‌اند را پینگ
+          می‌کند (به‌جای اسکن کل رنج). هاست‌هایی که جواب ندهند با رنگ قرمز در جدول مشخص می‌شوند.</li>
+      <li><b>GET / Pause / Resume / Stop:</b> شروع، توقف موقت، ادامه و توقف کامل اسکن شبکه.</li>
+    </ul>
+  </div>
+
+  <h2>تب Build License</h2>
+  <div class="box">
+    <ul>
+      <li><b>GENERATE:</b> برای سرور(های) انتخاب‌شده یک شناسه‌ی تصادفی ۶۰ کاراکتری Hex می‌سازد.</li>
+      <li><b>ACTIVATE:</b> اطلاعات سرور(های) انتخاب‌شده را در یک فایل خروجی ذخیره می‌کند.</li>
+      <li><b>BUILD LICENSE:</b> مقادیر Hostname/MAC/Signature سرور انتخاب‌شده را داخل یک فایل
+          Bash مشخص‌شده جایگذاری می‌کند (با ساخت بک‌آپ خودکار قبل از هر تغییر).</li>
+    </ul>
+  </div>
+
+  <h2>رنگ‌ها در جدول</h2>
+  <div class="box">
+    <span style="color:#c80000">قرمز</span>: هاستی که از فایل Import شده ولی روی شبکه پیدا نشده (Offline).<br>
+    <span style="color:#008000">سبز</span>: هاستی که در شبکه آنلاین پیدا شده است.
+  </div>
+
+  <footer>T2000 License Localization — developed by AHF</footer>
+</body>
+</html>
