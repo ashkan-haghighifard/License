@@ -21,7 +21,8 @@
 
 /* ===================== Globals ===================== */
 
-HWND g_hWnd, g_hTab, g_hList, g_hStatus, g_hLogo, g_hFont;
+HWND g_hWnd, g_hTab, g_hList, g_hStatus, g_hLogo;
+HFONT g_hFont;
 
 HWND g_hEditGasUnits, g_hEditSteamUnits, g_hBtnBuildPlant;
 HWND g_hChkManualCount, g_hEditEs, g_hEditS7, g_hEditSu, g_hEditPu, g_hEditOt;
