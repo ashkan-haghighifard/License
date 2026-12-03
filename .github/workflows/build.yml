@@ -24,9 +24,15 @@ jobs:
             -static -static-libgcc -static-libstdc++ \
             src/main.cpp src/server_db.cpp src/discovery.cpp src/generate.cpp src/activate.cpp src/transfer.cpp \
             -o T2000.exe \
-            -lcomctl32 -lcomdlg32 -liphlpapi -lws2_32 -ladvapi32 -lgdi32 -luser32 -lkernel32
+            -lcomctl32 -lcomdlg32 -liphlpapi -lws2_32 -ladvapi32 -lgdi32 -luser32 -lkernel32 -lshell32
+
+      - name: Copy help.html next to exe
+        shell: bash
+        run: cp docs/help.html . || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: T2000-exe
-          path: T2000.exe
+          path: |
+            T2000.exe
+            help.html
